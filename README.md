@@ -69,21 +69,21 @@ All taken from the live deployment.
 
 <table>
   <tr>
-    <td width="50%">
+    <td width="50%" valign="top">
       <img src="docs/screenshots/approve-needs-resolution.jpg" alt="Approving a request: a refund without an amount is refused with a clear message">
       <p><b>Rule 2 in the UI.</b> Approving asks how the customer is made whole. A refund without an amount is stopped with the same message the API would return.</p>
     </td>
-    <td width="50%">
+    <td width="50%" valign="top">
       <img src="docs/screenshots/locked-after-approval.jpg" alt="An approved request: details locked, only Mark completed is offered">
       <p><b>Rules 1 and 4.</b> Once approved, the details lock and the only action offered is the next legal move. Notes and status changes share one timeline.</p>
     </td>
   </tr>
   <tr>
-    <td width="50%">
+    <td width="50%" valign="top">
       <img src="docs/screenshots/duplicate-refused.jpg" alt="Raising a duplicate request is refused with a link to the existing one">
       <p><b>Rule 3.</b> A second live request for the same order item is refused by the server. The UI shows the reason, the error code, and a link to the request in the way.</p>
     </td>
-    <td width="50%" align="center">
+    <td width="50%" align="center" valign="top">
       <img src="docs/screenshots/mobile.jpg" alt="The desk at 375px wide: KPIs stack, the table becomes cards" width="260">
       <p><b>375px wide.</b> KPIs stack, filters wrap, and the table turns into cards.</p>
     </td>
@@ -406,25 +406,21 @@ stateDiagram-v2
     Completed --> [*]
 
     InReview : In Review
-
-    note right of Open
-        Editable, removable
-    end note
-    note right of InReview
-        Editable, not removable
-    end note
-    note right of Approved
-        Locked (rule 4), not removable
-    end note
-    note left of Rejected
-        Final. Locked, removable
-    end note
-    note left of Completed
-        Final. Locked, not removable
-    end note
 ```
 
-Any move not drawn here (for example Open → Completed, or anything out of Rejected/Completed) is refused with `409 INVALID_TRANSITION`. Notes can be added in every state.
+Any move not drawn here (for example Open → Completed, or anything out of Rejected/Completed) is refused with `409 INVALID_TRANSITION`.
+
+| State | Next legal moves | Edit details (rule 4) | Remove (rule 5) | Add notes |
+| --- | --- | :---: | :---: | :---: |
+| Open | In Review | ✅ | ✅ | ✅ |
+| In Review | Approved, Rejected | ✅ | ❌ | ✅ |
+| Approved | Completed | ❌ | ❌ | ✅ |
+| Rejected | none (final) | ❌ | ✅ | ✅ |
+| Completed | none (final) | ❌ | ❌ | ✅ |
+
+Every API response includes this row for the request (`actions.transitions`, `canEdit`, `canRemove`), and the UI shows only what it allows.
+
+### Where each rule is enforced
 
 | Rule | API (single source in code) | Database backstop |
 | --- | --- | --- |

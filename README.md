@@ -1,16 +1,26 @@
 # ReturnDesk
 
+[![CI](https://github.com/coolstack-coder/returndesk/actions/workflows/ci.yml/badge.svg)](https://github.com/coolstack-coder/returndesk/actions/workflows/ci.yml)
+![Next.js 15](https://img.shields.io/badge/Next.js-15-black?logo=nextdotjs)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-336791?logo=postgresql&logoColor=white)
+![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178c6?logo=typescript&logoColor=white)
+![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-v4-38bdf8?logo=tailwindcss&logoColor=white)
+
 A returns desk for a small online store. Support agents raise return requests against orders, find them quickly in a busy queue, and move each one through review, a decision (refund, replacement or store credit) and completion, keeping notes along the way.
 
 **Live app:** https://returndesk-zeta.vercel.app
 
 Built with Next.js 15 (App Router), React 19, TypeScript, Tailwind CSS v4 and PostgreSQL through raw SQL (`node-postgres`).
 
+![The ReturnDesk desk: KPI tiles, search, status filters with counts, and the request list](docs/screenshots/desk.jpg)
+
 ---
 
 ## Contents
 
 - [What's done](#whats-done)
+- [Screenshots](#screenshots)
+- [Architecture](#architecture)
 - [Run it locally](#run-it-locally)
 - [API](#api)
 - [Data model](#data-model)
@@ -50,6 +60,102 @@ Extras. Most of the spare time went into making what exists harder to break, plu
 - **Status history**: every transition is recorded in an audit table and shown on the request timeline.
 - **Row locking** on every state-dependent write, so e.g. an edit cannot slip past a concurrent approval.
 - JSON responses for unknown API routes (404) and wrong methods (405) instead of Next's HTML defaults.
+
+---
+
+## Screenshots
+
+All taken from the live deployment.
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/screenshots/approve-needs-resolution.jpg" alt="Approving a request: a refund without an amount is refused with a clear message">
+      <p><b>Rule 2 in the UI.</b> Approving asks how the customer is made whole. A refund without an amount is stopped with the same message the API would return.</p>
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/locked-after-approval.jpg" alt="An approved request: details locked, only Mark completed is offered">
+      <p><b>Rules 1 and 4.</b> Once approved, the details lock and the only action offered is the next legal move. Notes and status changes share one timeline.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/screenshots/duplicate-refused.jpg" alt="Raising a duplicate request is refused with a link to the existing one">
+      <p><b>Rule 3.</b> A second live request for the same order item is refused by the server. The UI shows the reason, the error code, and a link to the request in the way.</p>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/mobile.jpg" alt="The desk at 375px wide: KPIs stack, the table becomes cards" width="260">
+      <p><b>375px wide.</b> KPIs stack, filters wrap, and the table turns into cards.</p>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Browser
+        UI["Pages and components<br/>(desk, detail, forms)"]
+    end
+
+    subgraph Shared["src/lib/domain (no server or browser imports)"]
+        LC["returns.ts<br/>lifecycle rules"]
+        ZS["schemas.ts<br/>zod input schemas"]
+    end
+
+    subgraph Server["Next.js route handlers (Node)"]
+        RH["app/api/returns/**<br/>thin handlers"]
+        HTTP["http.ts<br/>parse, validate, map errors to JSON"]
+        SVC["returns-service.ts<br/>queries and business logic"]
+    end
+
+    DB[("PostgreSQL<br/>constraints, partial unique index,<br/>append-only triggers")]
+
+    UI -- "fetch JSON" --> RH
+    RH --> HTTP --> SVC
+    SVC -- "parameterised SQL,<br/>row locks" --> DB
+    UI -. "instant feedback" .-> ZS
+    UI -. "which buttons to show" .-> LC
+    HTTP -. "validate input" .-> ZS
+    SVC -. "enforce" .-> LC
+```
+
+The same two domain files drive what the UI offers and what the server enforces, so validation is written once. The database is the last line of defence for every rule that can be expressed as data integrity.
+
+### What happens when an agent approves a request
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Agent
+    participant UI as Detail page
+    participant API as POST /transitions
+    participant SVC as returns-service
+    participant DB as PostgreSQL
+
+    Agent->>UI: Approve, Refund, ₹1,999
+    UI->>UI: transitionSchema check (same as server)
+    UI->>API: { to: "approved", resolution: "refund", refundAmount: "1999" }
+    API->>API: transitionSchema.parse (rule 2)
+    alt invalid payload
+        API-->>UI: 422 VALIDATION_FAILED + field errors
+    end
+    API->>SVC: transitionReturn(reference, input)
+    SVC->>DB: BEGIN, SELECT … FOR UPDATE
+    DB-->>SVC: current row (locked)
+    SVC->>SVC: canTransition(from, to) (rule 1)
+    alt illegal move
+        SVC->>DB: ROLLBACK
+        SVC-->>UI: 409 INVALID_TRANSITION + allowed moves
+    end
+    SVC->>DB: UPDATE status, resolution, refund_amount
+    SVC->>DB: INSERT status event
+    SVC->>DB: COMMIT (check constraints re-verify rule 2)
+    SVC-->>UI: 200 + request with next allowed actions
+    UI-->>Agent: Badge turns Approved, details lock
+```
 
 ---
 
@@ -232,21 +338,46 @@ Every error has the same shape and an honest status code:
 
 Defined in [`db/migrations/001_init.sql`](db/migrations/001_init.sql).
 
-```
-return_requests                         return_notes (append-only)
-├── id            bigint identity PK    ├── id          bigint identity PK
-├── reference     text UNIQUE           ├── request_id  → return_requests.id
-│                 default 'RD-' || seq  ├── author      text
-├── customer_name / customer_email /    ├── body        text
-│   customer_phone                      └── created_at  timestamptz
-├── order_number / item_sku /
-│   item_name / quantity                return_status_events (append-only)
-├── reason        return_reason enum    ├── id          bigint identity PK
-├── status        return_status enum    ├── request_id  → return_requests.id
-├── resolution    return_resolution     ├── from_status return_status (null = created)
-├── refund_amount numeric(10,2)         ├── to_status   return_status
-├── created_at / updated_at /           └── created_at  timestamptz
-│   decided_at / deleted_at
+```mermaid
+erDiagram
+    return_requests ||--o{ return_notes : "has (append-only)"
+    return_requests ||--o{ return_status_events : "has (append-only)"
+
+    return_requests {
+        bigint id PK "identity, internal only"
+        text reference UK "RD- plus sequence, server generated"
+        text customer_name
+        text customer_email "lowercased, checked"
+        text customer_phone "optional"
+        text order_number
+        text item_sku
+        text item_name
+        int quantity "1 to 1000"
+        return_reason reason "enum"
+        return_status status "enum, default open"
+        return_resolution resolution "only when approved or completed"
+        numeric refund_amount "10,2 - refunds only, above 0"
+        timestamptz created_at
+        timestamptz updated_at
+        timestamptz decided_at
+        timestamptz deleted_at "soft delete"
+    }
+
+    return_notes {
+        bigint id PK
+        bigint request_id FK "ON DELETE RESTRICT"
+        text author
+        text body
+        timestamptz created_at
+    }
+
+    return_status_events {
+        bigint id PK
+        bigint request_id FK "ON DELETE RESTRICT"
+        return_status from_status "null when created"
+        return_status to_status
+        timestamptz created_at
+    }
 ```
 
 - **Enums** for status, reason and resolution: the set of values is part of the domain, and Postgres rejects anything else. The status enum is declared in lifecycle order, so sorting by status sorts by progress.
@@ -260,6 +391,40 @@ return_requests                         return_notes (append-only)
 ## How the business rules are enforced
 
 Each rule is enforced in the API, and where it can be expressed as data integrity, the database refuses it too. The tests in [`tests/api.test.ts`](tests/api.test.ts) cover each one through the HTTP handlers.
+
+### The lifecycle (rule 1), and what each state allows
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> Open : POST /api/returns
+    Open --> InReview : start review
+    InReview --> Approved : approve (needs a resolution, rule 2)
+    InReview --> Rejected : reject
+    Approved --> Completed : mark completed
+    Rejected --> [*]
+    Completed --> [*]
+
+    InReview : In Review
+
+    note right of Open
+        Editable, removable
+    end note
+    note right of InReview
+        Editable, not removable
+    end note
+    note right of Approved
+        Locked (rule 4), not removable
+    end note
+    note left of Rejected
+        Final. Locked, removable
+    end note
+    note left of Completed
+        Final. Locked, not removable
+    end note
+```
+
+Any move not drawn here (for example Open → Completed, or anything out of Rejected/Completed) is refused with `409 INVALID_TRANSITION`. Notes can be added in every state.
 
 | Rule | API (single source in code) | Database backstop |
 | --- | --- | --- |

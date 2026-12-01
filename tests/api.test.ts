@@ -10,6 +10,7 @@ import * as collection from "@/app/api/returns/route";
 import * as item from "@/app/api/returns/[reference]/route";
 import * as transitions from "@/app/api/returns/[reference]/transitions/route";
 import * as notes from "@/app/api/returns/[reference]/notes/route";
+import * as summary from "@/app/api/returns/summary/route";
 
 const BASE = "http://test.local/api/returns";
 
@@ -324,5 +325,37 @@ describe("finding requests", () => {
   it("never lists removed requests", async () => {
     const res = await call(collection.GET, { url: `${BASE}?q=ORD-239999` });
     expect(res.body.data).toHaveLength(0);
+  });
+});
+
+describe("summary", () => {
+  beforeEach(async () => {
+    await seed(process.env.DATABASE_URL!, { log: false });
+  });
+
+  it("counts every status and agrees with the list", async () => {
+    const res = await call(summary.GET, { url: `${BASE}/summary` });
+    expect(res.status).toBe(200);
+    const counts = res.body.data.byStatus as Record<string, number>;
+    expect(Object.keys(counts).sort()).toEqual(["approved", "completed", "in_review", "open", "rejected"]);
+    for (const [status, n] of Object.entries(counts)) {
+      const list = await call(collection.GET, { url: `${BASE}?status=${status}&pageSize=1` });
+      expect(list.body.meta.total).toBe(n);
+    }
+  });
+
+  it("follows the search and reason filters", async () => {
+    const all = await call(summary.GET, { url: `${BASE}/summary` });
+    const damaged = await call(summary.GET, { url: `${BASE}/summary?reason=damaged` });
+    const sum = (r: Json) => Object.values(r.body.data.byStatus as Record<string, number>).reduce((a, b) => a + b, 0);
+    expect(sum(damaged)).toBeLessThan(sum(all));
+    const list = await call(collection.GET, { url: `${BASE}?reason=damaged&pageSize=1` });
+    expect(sum(damaged)).toBe(list.body.meta.total);
+  });
+
+  it("reports approved refunds still to be issued", async () => {
+    const res = await call(summary.GET, { url: `${BASE}/summary` });
+    expect(Number(res.body.data.refundsToIssue)).toBeGreaterThan(0);
+    expect(res.body.data.awaitingDecision).toBe(res.body.data.byStatus.open + res.body.data.byStatus.in_review);
   });
 });

@@ -2,11 +2,11 @@
 
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { REASON_LABELS, REASONS, STATUS_LABELS, STATUSES, type Reason, type Status } from "@/lib/domain/returns";
 import { api } from "@/lib/client/api";
-import { formatDate } from "@/lib/client/format";
-import type { ListMeta, ReturnRequest } from "@/lib/client/types";
+import { formatDate, formatMoney } from "@/lib/client/format";
+import type { ListMeta, ReturnRequest, Summary } from "@/lib/client/types";
 import { useDebouncedValue } from "@/lib/client/use-debounced-value";
 import { EmptyState, ErrorBanner, Spinner } from "./feedback";
 import { StatusBadge } from "./status-badge";
@@ -93,6 +93,39 @@ export function ReturnsDesk() {
     return () => controller.abort();
   }, [apiQuery, reloadKey]);
 
+  // Status counts for the current search + reason (and desk KPIs). Fetched
+  // separately so a failure here never blocks the list itself.
+  const [summary, setSummary] = useState<Summary | null>(null);
+  const summaryQuery = useMemo(() => {
+    const s = new URLSearchParams();
+    if (q) s.set("q", q);
+    if (reason) s.set("reason", reason);
+    return s.toString();
+  }, [q, reason]);
+  useEffect(() => {
+    const controller = new AbortController();
+    api<{ data: Summary }>(`/api/returns/summary?${summaryQuery}`, { signal: controller.signal })
+      .then((res) => setSummary(res.data))
+      .catch((err) => {
+        // Counts are a nicety; the list above already reports real errors.
+        if ((err as Error).name !== "AbortError") setSummary(null);
+      });
+    return () => controller.abort();
+  }, [summaryQuery, reloadKey]);
+
+  // "/" jumps to search from anywhere on the desk, as in most tools agents use.
+  const searchRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement;
+      if (e.key !== "/" || target.closest("input, textarea, select, [contenteditable]")) return;
+      e.preventDefault();
+      searchRef.current?.focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   const toggleStatus = (s: Status) => {
     const next = statuses.includes(s) ? statuses.filter((x) => x !== s) : [...statuses, s];
     setParams({ status: next.join(",") || null, page: null });
@@ -130,18 +163,24 @@ export function ReturnsDesk() {
         </div>
       )}
 
+      {summary && <KpiStrip summary={summary} />}
+
       {/* Toolbar */}
       <div className="card space-y-3 p-3 sm:p-4">
         <div className="grid gap-2 sm:grid-cols-[1fr_auto_auto]">
           <label className="relative block">
             <span className="sr-only">Search requests</span>
             <input
+              ref={searchRef}
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search customer, email, order or RD- reference"
-              className="field pl-9"
+              className="field pr-9 pl-9"
             />
+            <kbd className="pointer-events-none absolute top-1/2 right-3 hidden -translate-y-1/2 rounded border border-slate-200 px-1.5 font-mono text-[10px] text-slate-400 sm:block">
+              /
+            </kbd>
             <svg className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" viewBox="0 0 20 20" fill="currentColor" aria-hidden>
               <path fillRule="evenodd" d="M9 3.5a5.5 5.5 0 1 0 3.47 9.77l3.63 3.63a.75.75 0 1 0 1.06-1.06l-3.63-3.63A5.5 5.5 0 0 0 9 3.5ZM5 9a4 4 0 1 1 8 0 4 4 0 0 1-8 0Z" clipRule="evenodd" />
             </svg>
@@ -192,6 +231,11 @@ export function ReturnsDesk() {
                 }`}
               >
                 {STATUS_LABELS[s]}
+                {summary && (
+                  <span className={`ml-1.5 tabular-nums ${active ? "text-indigo-100" : "text-slate-400"}`}>
+                    {summary.byStatus[s]}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -261,6 +305,31 @@ export function ReturnsDesk() {
         </nav>
       )}
     </div>
+  );
+}
+
+function KpiStrip({ summary }: { summary: Summary }) {
+  const hours = summary.avgHoursToDecision;
+  const tiles = [
+    { label: "Needs a decision", value: summary.awaitingDecision, hint: "Open + In Review" },
+    { label: "Approved, not completed", value: summary.awaitingCompletion, hint: "Waiting to be closed out" },
+    { label: "Refunds to issue", value: formatMoney(summary.refundsToIssue), hint: "Approved refunds" },
+    {
+      label: "Avg. time to decision",
+      value: hours === null ? "—" : hours >= 48 ? `${(hours / 24).toFixed(1)} days` : `${hours} h`,
+      hint: "Raised → approved/rejected",
+    },
+  ];
+  return (
+    <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      {tiles.map((t) => (
+        <div key={t.label} className="card px-4 py-3">
+          <dt className="text-xs font-medium text-slate-500">{t.label}</dt>
+          <dd className="mt-1 text-xl font-semibold tracking-tight tabular-nums">{t.value}</dd>
+          <dd className="text-xs text-slate-400">{t.hint}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 

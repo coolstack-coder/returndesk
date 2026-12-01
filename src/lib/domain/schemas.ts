@@ -116,3 +116,6 @@ export const listQuerySchema = z.strictObject({
   pageSize: z.coerce.number().int().min(1).max(100, "pageSize must be at most 100").default(20),
 });
 export type ListQuery = z.infer<typeof listQuerySchema>;
+
+// The summary accepts the same search and reason filters as the list.
+export const summaryQuerySchema = listQuerySchema.pick({ q: true, reason: true });

@@ -5,6 +5,7 @@ import {
   isLocked,
   isRemovable,
   STATUS_LABELS,
+  STATUSES,
   type Reason,
   type Resolution,
   type Status,
@@ -93,7 +94,9 @@ const SORT_SQL: Record<SortField, string> = {
 
 const escapeLike = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
 
-export async function listReturns(query: ListQuery) {
+// Builds the WHERE clause shared by the list and the summary, so "what
+// matches the current filters" is defined in exactly one place.
+function buildFilters(query: Pick<ListQuery, "q" | "status" | "reason">) {
   const where = ["r.deleted_at IS NULL"];
   const params: unknown[] = [];
   const param = (v: unknown) => {
@@ -112,7 +115,11 @@ export async function listReturns(query: ListQuery) {
   if (query.status.length) where.push(`r.status = ANY(${param(query.status)}::return_status[])`);
   if (query.reason.length) where.push(`r.reason = ANY(${param(query.reason)}::return_reason[])`);
 
-  const whereSql = where.join(" AND ");
+  return { whereSql: where.join(" AND "), params, param };
+}
+
+export async function listReturns(query: ListQuery) {
+  const { whereSql, params, param } = buildFilters(query);
   const dir = query.order === "asc" ? "ASC" : "DESC";
   const filterParams = [...params];
   const limit = param(query.pageSize);
@@ -143,6 +150,48 @@ export async function listReturns(query: ListQuery) {
       total,
       totalPages: Math.max(1, Math.ceil(total / query.pageSize)),
     },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Summary: the numbers a desk lead wants at a glance
+// ---------------------------------------------------------------------------
+
+export async function getSummary(query: Pick<ListQuery, "q" | "reason">) {
+  // Status counts follow the search and reason filters but ignore the status
+  // filter, so each status chip can show how many results it would give.
+  const { whereSql, params } = buildFilters({ ...query, status: [] });
+  const pool = getPool();
+  const [counts, kpis] = await Promise.all([
+    pool.query<{ status: Status; n: number }>(
+      `SELECT r.status, count(*)::int AS n FROM return_requests r WHERE ${whereSql} GROUP BY r.status`,
+      params,
+    ),
+    // Desk-wide health, independent of filters.
+    pool.query<{
+      awaiting_decision: number;
+      awaiting_completion: number;
+      refunds_to_issue: string;
+      avg_hours: number | null;
+    }>(
+      `SELECT count(*) FILTER (WHERE status IN ('open', 'in_review'))::int             AS awaiting_decision,
+              count(*) FILTER (WHERE status = 'approved')::int                         AS awaiting_completion,
+              coalesce(sum(refund_amount) FILTER (WHERE status = 'approved'), 0)::text AS refunds_to_issue,
+              round(avg(extract(epoch FROM decided_at - created_at) / 3600)::numeric, 1)::float AS avg_hours
+         FROM return_requests
+        WHERE deleted_at IS NULL`,
+    ),
+  ]);
+
+  const byStatus = Object.fromEntries(STATUSES.map((s) => [s, 0])) as Record<Status, number>;
+  for (const row of counts.rows) byStatus[row.status] = row.n;
+  const k = kpis.rows[0];
+  return {
+    byStatus,
+    awaitingDecision: k.awaiting_decision,
+    awaitingCompletion: k.awaiting_completion,
+    refundsToIssue: Number(k.refunds_to_issue).toFixed(2),
+    avgHoursToDecision: k.avg_hours,
   };
 }
 

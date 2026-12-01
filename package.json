@@ -11,7 +11,9 @@
     "db:seed": "tsx scripts/db.ts seed",
     "db:setup": "tsx scripts/db.ts setup",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "db:deploy": "tsx scripts/db.ts deploy",
+    "vercel-build": "npm run db:deploy && next build"
   },
   "dependencies": {
     "next": "15.5.29",
